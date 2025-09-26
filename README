@@ -1,6 +1,5 @@
-XLua is a powerful Lua-scripting extension to Clickteam's Multimedia Fusion 2.
-
-An overview of XLua is available at http://www.fusionwiki.com/wiki/XLua
+XLua is a powerful Lua-scripting extension to Clickteam's Fusion 2.5, originally written by Justin Aquadro for Multimedia Fusion 2.
+This fork mostly adds CF2.5 support but also updated LuaJIT and fixes a few issues in the MMFI.
 
 The structure of this repository as as follows:
 - Ext-Dyngrid :: An example bridge module between XLua and the Dynamic Grid Object.  Uses the deprecated MMFI and object export model.
