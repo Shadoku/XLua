@@ -1,13 +1,31 @@
 #include "object.h"
 #include "class.h"
 
+int InvalidObject(lua_State* L, const char* key) {
+	int fixed = lua_tonumber(L, lua_upvalueindex(UV_OBJECT_FIXED));
+	char ebuf[255];
+	sprintf_s((char*)&ebuf, 255, "Attempt to access field '%s' on an invalid object (fixed value %d)", key, fixed);
+	lua_pushstring(L, (char*)&ebuf);
+	lua_error(L);
+	return 0;
+}
+
 int Object::IndexMetamethod (lua_State* L) {
 	if (lua_tonumber(L, lua_upvalueindex(UV_TYPE)) != TYPE_OBJECT)
 		return 0;
 
-	// Check that object is valid
-	if (!ObjectCheck(L))
+	bool valid = ObjectCheck(L);
+	const char* key = lua_tostring(L, 2);
+
+	if (!strcmp(key, "alive")) {
+		lua_pushboolean(L, valid);
+		return 1;
+	}
+
+	if (!valid) {
+		InvalidObject(L, key);
 		return 0;
+	}
 
 	int ret;
 	
@@ -47,6 +65,7 @@ int Object::NewIndexMetamethod (lua_State* L) {
 
 	// Check that object is valid
 	if (!ObjectCheck(L)) {
+		InvalidObject(L, lua_tostring(L, 2));
 		return 0;
 	}
 
@@ -78,7 +97,7 @@ int Object::InheritCommon (lua_State* L) {
 	lua_rawget(L, lua_upvalueindex(UV_OBJECT_CLASS));
 	if (!lua_istable(L, -1))
 		return 0;
-
+	
 	lua_pushvalue(L, 2);
 	lua_rawget(L, -2);
 
@@ -132,9 +151,10 @@ int Object::NewObject (lua_State* L) {
 
 	lua_checkstack(L, base + 10);
 
-	int hoNum = lua_tointeger(L, 1) & 0xFFFF;
-	LPHO obj = rh->rhObjectList[hoNum].oblOffset;
-	int fixed = obj->hoCreationId << 16 | obj->hoNumber;
+	uint32_t fixed = lua_tointeger(L, 1);
+	LPHO obj = rh->rhObjectList[fixed & 0xFFFF].oblOffset;
+	if (!ObjectCheck(obj, rh, fixed))
+		return 0;
 
 	// Check if we cached the object
 	lua_pushstring(L, KEY_POOL_OBJECT);						// +1
@@ -142,10 +162,31 @@ int Object::NewObject (lua_State* L) {
 	lua_pushinteger(L, fixed);								// +2
 	lua_rawget(L, -2);										// +2 = Object Cached Table
 
-	if (lua_istable(L, -1))
-		return 1;
-	else
-		lua_pop(L, 1);										// +1
+	if (lua_istable(L, -1)) {
+
+		// Ensure that the stored object pointer is the same as the requested one.
+		// If not, MMF is recycling fixed values and the cache is invalidated.
+		// TODO this is basically just a simplification of Object::GetObject that ignores
+		// the fixed value check. The code can be simplified.
+
+		if (lua_getmetatable(L, -1)) {
+			lua_pushstring(L, "__index");
+			lua_rawget(L, -2);
+
+			if (lua_getupvalue(L, -1, UV_OBJECT_LPHO)) {
+				const LPHO cachedObj = (LPHO)lua_touserdata(L, -1);
+				lua_pop(L, 1);
+
+				if (cachedObj == obj) {
+					lua_pop(L, 2);
+					return 1;
+				}
+				// else - fallthrough to the normal code path, replacing the invalidated entry
+			}
+			lua_pop(L, 2);
+		}
+	}
+	lua_pop(L, 1);											// +1
 
 	// Check if we cached the class
 	lua_pushstring(L, KEY_POOL_CLASS);						// +2
@@ -188,7 +229,7 @@ int Object::NewObject (lua_State* L) {
 
 	// Add __index
 	lua_pushnumber(L, TYPE_OBJECT);							// +6
-	lua_pushlightuserdata(L, (void*)obj);					// +7
+	lua_pushlightuserdata(L, (void*)obj);					// +7	
 	lua_pushnumber(L, fixed);								// +8
 	lua_pushlightuserdata(L, (void*)obj->hoAdRunHeader);	// +9
 	lua_pushvalue(L, base + 3);								// +10
@@ -217,4 +258,64 @@ int Object::NewObject (lua_State* L) {
 	lua_rawset(L, base + 1);								// +4
 
 	return 1;
+}
+
+int Object::CreateObject (lua_State* L)
+{
+	LPRH rhPtr = xlua_get_run_header(L);
+
+	int base = lua_gettop(L);								// +0
+	if (base <= 0)
+		return 0;
+
+	lua_checkstack(L, base + 10);
+
+	LPOIL creationOI = ObjectClass::GetObjectClass(L, lua_tostring(L, 1));
+
+	if (!creationOI)
+		return 0;
+
+	int x = luaL_optinteger(L, 2, 0);
+	int y = luaL_optinteger(L, 3, 0);
+	int layer = luaL_optinteger(L, 4, 1) - 1;
+
+	//Create the event buffer (with plenty space):
+	char buffer[sizeof(event) + sizeof(eventParam) + sizeof(CreateDuplicateParam)] = {};
+
+	//Put the layer number in to a proper range
+	if (layer >= rhPtr->rhFrame->m_nLayers)
+		layer = rhPtr->rhFrame->m_nLayers - 1;
+	if (layer < -1)
+		layer = -1;
+
+	//The event that should be passed to the CreateObject routine
+	event* evt = (event*)&buffer[0];
+	evt->evtCode = MAKELONG(0, 0);
+
+	//Resides at event+14
+	eventParam* creationParams = (eventParam*)((char*)&buffer[0] + ACT_SIZE);
+
+	//The object creation parameters
+	CreateDuplicateParam* cdp = (CreateDuplicateParam*)&creationParams->evp.evpW.evpW0;
+	cdp->cdpHFII = rhPtr->rhNumberOi;
+	cdp->cdpOi = creationOI->oilOi;
+	cdp->cdpPos.posX = x;
+	cdp->cdpPos.posY = y;
+	cdp->cdpPos.posLayer = layer;
+	cdp->cdpPos.posOINUMParent = -1;
+	cdp->cdpPos.posFlags = 8;
+
+	//Call the routine
+	CallTables* tables = (CallTables*)rhPtr->rh4.rh4KpxFunctions[RFUNCTION_GETCALLTABLES].routine(nullptr, 0, 0);
+	CALLACTION_ROUTINE createObject = tables->pActions[2];
+	createObject(evt);
+	mvFree(rhPtr->rh4.rh4Mv, tables);
+
+	LPHO createdHO = rhPtr->rhObjectList[creationOI->oilListSelected].oblOffset;
+	
+	// Call mmf.newObject with the new fixed value
+	unsigned int fixed = createdHO->hoCreationId << 16 | createdHO->hoNumber;
+	lua_settop(L, 0);
+	lua_pushinteger(L, fixed);
+	return Object::NewObject(L);
 }

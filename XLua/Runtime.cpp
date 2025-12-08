@@ -8,6 +8,7 @@
 #include	"stdafx.h"
 #include	"common.h"
 #include	"EditSetup.h"
+#include	"UnicodeHelpers.h"
 
 // --------------------
 // Debugger
@@ -349,6 +350,8 @@ BOOL WINAPI LoadRunObject(LPRDATA rdPtr, HANDLE hf)
 
 // XLuaGlobal* LGLOB = new XLuaGlobal();
 
+int g_restart_index = 0;
+
 // -------------------
 // StartApp
 // -------------------
@@ -357,6 +360,7 @@ BOOL WINAPI LoadRunObject(LPRDATA rdPtr, HANDLE hf)
 // 
 void WINAPI DLLExport StartApp(mv _far *mV, CRunApp* pApp)
 {
+	g_restart_index += 1 << 16;
 	/*LGLOB = (XLuaGlobal*) mV->mvGetExtUserData(pApp, hInstLib);
 	if (LGLOB != NULL) {
 		delete LGLOB;
@@ -387,9 +391,18 @@ void WINAPI DLLExport EndApp(mv _far *mV, CRunApp* pApp)
 // -------------------
 // Called when the frame starts or restarts.
 // 
+
+
+extern void(*g_frameChangeHooks[100])(lua_State*, int);
+extern lua_State* g_frameChangeStates[100];
+extern int g_frameChangeHookCount;
+
 void WINAPI DLLExport StartFrame(mv _far *mV, DWORD dwReserved, int nFrameIndex)
 {
-	
+	for (int i = 0; i < g_frameChangeHookCount; i++) {
+		if (g_frameChangeHooks[i])
+			g_frameChangeHooks[i](g_frameChangeStates[i], nFrameIndex);
+	}
 }
 
 // -------------------
@@ -497,11 +510,11 @@ LPWORD WINAPI DLLExport GetDebugTree(LPRDATA rdPtr)
 // -----------------
 // This routine returns the text of a given item.
 //
-void WINAPI DLLExport GetDebugItem(LPSTR pBuffer, LPRDATA rdPtr, int id)
+void WINAPI DLLExport GetDebugItem(LPTSTR pBuffer, LPRDATA rdPtr, int id)
 {
 #if !defined(RUN_ONLY)
 
-	char temp[DB_BUFFERSIZE];
+	TCHAR temp[DB_BUFFERSIZE] = {};
 
 	switch (id)
 	{
@@ -517,33 +530,41 @@ void WINAPI DLLExport GetDebugItem(LPSTR pBuffer, LPRDATA rdPtr, int id)
 		break;
 
 	case DB_LASTERROR:
+	{
+		std::string error = rdPtr->luaMan->lastErrorString.substr(0, DB_BUFFERSIZE - _tcslen(temp));
+		TempMMFString str = error.c_str();
 		LoadString(hInstLib, IDS_DB_LASTERROR, temp, DB_BUFFERSIZE);
-		wsprintf(pBuffer, temp, rdPtr->luaMan->lastErrorString.substr(0, DB_BUFFERSIZE - strlen(temp)).c_str());
+		wsprintf(pBuffer, temp, str.c_str());
 		break;
+	}
 
 	case DB_LASTPRINT:
+	{
+		std::string print = rdPtr->luaMan->lastPrintString.substr(0, DB_BUFFERSIZE - _tcslen(temp));
+		TempMMFString str = print.c_str();
 		LoadString(hInstLib, IDS_DB_LASTPRINT, temp, DB_BUFFERSIZE);
-		wsprintf(pBuffer, temp, rdPtr->luaMan->lastPrintString.substr(0, DB_BUFFERSIZE - strlen(temp)).c_str());
+		wsprintf(pBuffer, temp, str.c_str());
 		break;
-
+	}
+		
 	case DB_ERRORMODE:
 		LoadString(hInstLib, IDS_DB_ERRORMODE, temp, DB_BUFFERSIZE);
 		if (rdPtr->luaMan->errMode == 0)
-			wsprintf(pBuffer, temp, "Immediate");
+			wsprintf(pBuffer, temp, _T("Immediate"));
 		else if (rdPtr->luaMan->errMode == 1)
-			wsprintf(pBuffer, temp, "Queued");
+			wsprintf(pBuffer, temp, _T("Queued"));
 		else
-			wsprintf(pBuffer, temp, "???");
+			wsprintf(pBuffer, temp, _T("???"));
 		break;
 
 	case DB_PRINTMODE:
 		LoadString(hInstLib, IDS_DB_PRINTMODE, temp, DB_BUFFERSIZE);
 		if (rdPtr->luaMan->printMode == 0)
-			wsprintf(pBuffer, temp, "Immediate");
+			wsprintf(pBuffer, temp, _T("Immediate"));
 		else if (rdPtr->luaMan->printMode == 1)
-			wsprintf(pBuffer, temp, "Queued");
+			wsprintf(pBuffer, temp, _T("Queued"));
 		else
-			wsprintf(pBuffer, temp, "???");
+			wsprintf(pBuffer, temp, _T("???"));
 		break;
 	}
 
